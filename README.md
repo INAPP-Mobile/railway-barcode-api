@@ -46,6 +46,20 @@ curl https://your-app.railway.app/barcode/ean13/5901234123457
 curl https://your-app.railway.app/barcode/qrcode/hello-world?type=png
 ```
 
+### POST `/barcode`
+
+Same generation, parameters in a JSON body — use this for long `data`
+payloads (multi-KB text/URLs) so the value never travels in the URL
+(avoids HTTP 431 header-size failures at proxies). Query parameters fill
+any field missing from the body; body values win. `POST
+/barcode/{format}/{data}` also works, with an optional `{"type": ...}` body.
+
+```bash
+curl -X POST https://your-app.railway.app/barcode \
+  -H 'Content-Type: application/json' \
+  -d '{"format": "qrcode", "data": "https://example.com/very/long/url...", "type": "svg"}'
+```
+
 **Error responses (400):**
 
 ```json

@@ -2,12 +2,21 @@
 FastAPI app for barcode generation.
 
 Exposes:
-  GET /health           — Health check
-  GET /                 — API info
-  GET /barcode/{format}/{data} — Generate barcode/QR code
+  GET  /health                    — Health check
+  GET  /                          — API info
+  GET  /barcode/{format}/{data}   — Generate barcode/QR code (data in URL)
+  POST /barcode                   — Generate barcode/QR code (JSON body)
+  POST /barcode/{format}/{data}   — Same as GET, with optional JSON body
+
+POST exists for long payloads: `data` can be a multi-KB text (e.g. a QR
+code encoding a long URL or text block). Carrying it in the URL path or
+query string risks HTTP 431 (request header fields too large) once
+proxies re-encode it; the JSON body has no such limit.
 """
 
-from fastapi import FastAPI, Query, HTTPException
+from typing import Optional
+
+from fastapi import Body, FastAPI, Query, HTTPException
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -20,6 +29,7 @@ from app.barcode_gen import (
     generate_qr_svg,
     generate_qr_png,
 )
+from app.schemas import BarcodeRequest
 
 app = FastAPI(
     title="Barcode Generation API",
@@ -44,7 +54,9 @@ def root():
         "version": "1.0.0",
         "docs": "/docs",
         "endpoints": {
-            "/barcode/{format}/{data}": "Generate barcode (format=qrcode, code128, ean13, etc.)",
+            "GET /barcode/{format}/{data}": "Generate barcode (format=qrcode, code128, ean13, etc.)",
+            "POST /barcode": "Generate barcode from JSON body {format, data, type} — use for long data",
+            "POST /barcode/{format}/{data}": "Generate barcode; optional JSON body {type}",
         },
     }
 
@@ -54,15 +66,8 @@ def health():
     return {"status": "healthy", "version": "1.0.0"}
 
 
-@app.get("/barcode/{barcode_format:str}/{data:str}")
-def generate_barcode(
-    barcode_format: str,
-    data: str,
-    format_type: str = Query(
-        "svg", alias="type", description="Output format: 'svg' or 'png'"
-    ),
-):
-    """Generate a barcode or QR code.
+def _render_barcode(barcode_format: str, data: str, format_type: str) -> Response:
+    """Shared core for the GET and POST barcode routes.
 
     Args:
         barcode_format: Barcode symbology (code128, ean13, qrcode, code39, upca, etc.).
@@ -134,3 +139,75 @@ def generate_barcode(
             status_code=400,
             detail=f"Failed to generate barcode: {str(e)}",
         )
+
+
+@app.get("/barcode/{barcode_format:str}/{data:str}")
+def generate_barcode(
+    barcode_format: str,
+    data: str,
+    format_type: str = Query(
+        "svg", alias="type", description="Output format: 'svg' or 'png'"
+    ),
+):
+    """Generate a barcode or QR code (GET — data carried in the URL path).
+
+    Kept for backward compatibility and short payloads. For long `data`
+    values use POST /barcode so the payload travels in the request body
+    instead of the URL (avoids HTTP 431 header-size failures).
+    """
+    return _render_barcode(barcode_format, data, format_type)
+
+
+@app.post("/barcode/{barcode_format:str}/{data:str}")
+def generate_barcode_post_path(
+    barcode_format: str,
+    data: str,
+    payload: Optional[BarcodeRequest] = Body(None),
+    format_type: str = Query(
+        "svg", alias="type", description="Output format: 'svg' or 'png'"
+    ),
+):
+    """Generate a barcode or QR code (POST on the path route).
+
+    Format and data come from the path; the output `type` may come from
+    the JSON body or the query string (body wins).
+    """
+    merged_type = (payload.type if payload else None) or format_type
+    return _render_barcode(barcode_format, data, merged_type)
+
+
+@app.post("/barcode")
+def generate_barcode_post(
+    payload: Optional[BarcodeRequest] = Body(None),
+    format_q: Optional[str] = Query(
+        None, alias="format", description="Barcode symbology (fallback if not in body)"
+    ),
+    data_q: Optional[str] = Query(
+        None, alias="data", description="Data to encode (fallback if not in body)"
+    ),
+    type_q: Optional[str] = Query(
+        None, alias="type", description="Output format: 'svg' or 'png' (fallback if not in body)"
+    ),
+):
+    """Generate a barcode or QR code (POST — parameters in the JSON body).
+
+    Body: {"format": "qrcode", "data": "...", "type": "svg"|"png"}.
+    Query parameters fill any field missing from the body; body values
+    take precedence. This is the route to use for long `data` payloads.
+    """
+    barcode_format = (payload.format if payload else None) or format_q
+    data = (payload.data if payload else None) or data_q
+    format_type = (payload.type if payload else None) or type_q or "svg"
+
+    if not barcode_format:
+        raise HTTPException(
+            status_code=400,
+            detail="Missing 'format': send it in the JSON body or as a query parameter",
+        )
+    if data is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Missing 'data': send it in the JSON body or as a query parameter",
+        )
+
+    return _render_barcode(barcode_format, data, format_type)
