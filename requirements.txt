@@ -1,5 +1,10 @@
-fastapi>=0.110.0
-uvicorn[standard]>=0.29.0
+# fastapi 0.165.1 + opentelemetry-api 1.46.0 crashes FastAPI native
+# telemetry middleware on every request (get_logger signature -> 500).
+# Pin the compatible set; do not float these ranges.
+fastapi==0.165.1
+starlette==1.10.0
+opentelemetry-api==1.45.0
+uvicorn[standard]==0.55.0
 python-barcode>=0.15.1
 qrcode[pil]>=7.4.2
 Pillow>=10.0.0
